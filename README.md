@@ -1,71 +1,67 @@
-# C++20 Custom Memory Pool Allocator
+# C++20 Memory Pool Allocator
 
-A high-performance, fixed-size block memory pool allocator designed for real-time game engines. Replaces dynamic heap allocation (`malloc`/`new`) with a pre-allocated memory slab to eliminate runtime fragmentation and cache misses.
+A fixed-size memory pool in one C++ header. It reserves one block of memory up front, then hands out equal-sized slots from it instead of calling `new` every time.
 
----
+## Why
 
-## The Problem It Solves
+Games create and destroy huge numbers of small objects, like bullets and particles. Going to the heap for each one is slow and scatters them around memory. A pool makes both steps a couple of pointer changes.
 
-In fast-paced games, spawning and destroying thousands of temporary objects (bullets, particle effects, UI events) using standard heap allocations (`new`/`delete`) causes two major performance issues:
-1. **Memory Fragmentation:** Free memory becomes fractured into tiny, non-contiguous chunks over time.
-2. **CPU Overhead:** The operating system must search for free memory blocks on every allocation, causing unexpected frame spikes.
+## Results
 
-## The Solution
+Time to create and destroy 100,000 60-byte objects, from one run on my PC (Release build):
 
-This allocator pre-allocates a single contiguous block of memory during startup. When the game requests memory, the allocator hands out a pre-sized block instantly using a singly-linked free list inside the pool itself.
+| Method | Time |
+|:--|--:|
+| `new` / `delete` | 11.0 ms |
+| **Memory pool** | **4.2 ms** |
 
----
+That's about 2.6 times faster. Results change with the machine and compiler, so run it yourself. The pool's time includes setting it up.
 
-## How It Works (The Metaphor)
+![Benchmark output](preformance.png)
 
-Imagine a hotel where guests constantly check in and out for 5 seconds at a time:
-* **Standard `malloc`:** The hotel clerk searches the entire building every single time to find a free room, leaving empty spaces spread all over different floors.
-* **Memory Pool Allocator:** The hotel keeps a neatly organized ring of identical keycards ready on the front desk. When a guest arrives, the clerk hands them the top keycard instantly without walking the hallway.
+## How it works
 
----
+Every free slot stores a pointer to the next free slot, so the free list needs no extra memory.
 
-## Features
+- `allocate()` takes the first free slot: O(1).
+- `deallocate()` puts a slot back at the front of the list: O(1).
+- `construct()` and `destroy()` do the same and also run the object's constructor and destructor.
+- A C++20 concept checks at compile time that the type is big enough to hold a pointer.
+- The pool can be moved but not copied, so two pools never free the same memory.
 
-- **Standard C++ Allocator Compliance:** Compatible with C++ standard library containers (`std::vector`, `std::list`).
-- **Zero Allocation Overhead:** $O(1)$ constant time complexity for allocation (`allocate`) and deallocation (`deallocate`).
-- **Zero Heap Fragmentation:** Memory stays localized in a single contiguous block.
-- **C++20 Concepts Support:** Uses modern C++20 constraints and concepts for strict compile-time type safety.
-
----
-
-## Performance Benchmarks
-
-Tested on 100,000 allocations/deallocations of 64-byte game objects:
-
-| Allocator Type | Allocation Time (ms) | Cache Misses (Relative) |
-| :--- | :--- | :--- |
-| `std::allocator` / `malloc` | ~14.2 ms | High |
-| **Custom Memory Pool** | **~2.1 ms (~6.7x faster)** | **L1/L2 Cache Friendly (Low)** |
-
----
-
-## Code Example
+## Example
 
 ```cpp
 #include "MemoryPool.hpp"
-#include <iostream>
 
 struct Particle {
     float x, y, z;
-    float vx, vy, vz;
     float lifetime;
 };
 
 int main() {
-    // Create a pool holding up to 10,000 Particle objects
-    MemoryPool<Particle, 10000> particlePool;
+    MemoryPool<Particle, 10000> pool;
 
-    // Allocate a particle in O(1) time
-    Particle* p = particlePool.allocate();
+    Particle* p = pool.construct();
     p->x = 10.0f;
-
-    // Deallocate in O(1) time
-    particlePool.deallocate(p);
-
-    return 0;
+    pool.destroy(p);
 }
+```
+
+## Build and run
+
+```bash
+git clone https://github.com/09dylano-ux/cpp20-memory-pool-allocator.git
+cd cpp20-memory-pool-allocator
+cmake -B build
+cmake --build build --config Release
+```
+
+Then run `MemoryPoolBenchmark` from the build folder. On Windows with Visual Studio it's in `build/Release`.
+
+## Limits
+
+- The size is fixed. When the pool is full, `allocate()` throws `std::bad_alloc`.
+- It isn't thread-safe.
+- It isn't a standard library allocator, so it doesn't plug into `std::vector`.
+- Call `destroy()` on every object before the pool goes away. The pool frees its memory but doesn't run destructors for you.
